@@ -1,6 +1,6 @@
 // Service Worker: แคชไฟล์ของแอป (network-first เพื่อให้ได้เวอร์ชันใหม่เสมอเมื่อออนไลน์)
 // คำขอไป Supabase / Gemini (ต่างโดเมน) ไม่ถูกแคช
-const CACHE = 'francesca-v8';
+const CACHE = 'francesca-v9';
 const FONTS = ['thai', 'latin'].flatMap((s) => [300, 400, 500, 600, 700].map((w) => `fonts/kanit-${s}-${w}-normal.woff2`));
 const SHELL = ['./', 'index.html', 'style.css', 'app.js', 'calc.js', 'francesca.js', 'icons.js', 'fx.js', 'config.js',
   'vendor/supabase-2.120.0.js', 'manifest.json', 'icons/icon.svg', 'icons/icon-192.png', ...FONTS];

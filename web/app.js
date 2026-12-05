@@ -1125,6 +1125,12 @@ function renderNewFood(params) {
       <button class="btn gold block" style="margin-top:18px">บันทึกอาหาร</button>
     </form>`,
   });
+  // มาจากการอ่านฉลาก → เติมค่าให้ ตรวจแล้วกดบันทึก
+  if (pendingNewFood) {
+    const f = $('#f');
+    for (const [k, v] of Object.entries(pendingNewFood)) if (f.elements[k] && v != null && v !== '') f.elements[k].value = v;
+    pendingNewFood = null;
+  }
   $('#f').onsubmit = async (e) => {
     e.preventDefault();
     const fd = new FormData(e.target);
@@ -1162,19 +1168,34 @@ function renderPhoto() {
     tab: 'photo', title: 'ถ่ายรูปอาหาร', small: 'ถ่ายรูป',
     sub: 'ฟรานเชสก้าจะดูว่าเป็นเมนูอะไร แล้วใช้ตัวเลขจากฐานข้อมูลเป็นหลัก',
     body: `
+    <div class="seg" id="pmode" style="margin-bottom:12px">
+      <button type="button" data-pm="food" class="on">อาหาร / เครื่องดื่ม</button>
+      <button type="button" data-pm="label">ฉลากโภชนาการ</button></div>
     <label class="card center" id="pick" style="display:block;cursor:pointer;border:2px dashed var(--line);box-shadow:none;padding:28px 16px">
       <input id="file" type="file" accept="image/*" capture="environment" hidden>
       <div id="preview-img"><span class="qi" style="display:inline-grid;place-items:center;width:64px;height:64px;border-radius:20px;color:#fff;background:linear-gradient(135deg,var(--gold-2),var(--gold))">${icon('camera')}</span>
         <div style="margin-top:10px;font-weight:500">แตะเพื่อถ่ายรูปหรือเลือกรูป</div>
-        <div class="small muted">ถ่ายให้เห็นทั้งจาน มีช้อนวางข้างๆ ช่วยประเมินขนาด</div></div>
+        <div class="small muted" id="pickHint">ถ่ายให้เห็นทั้งจาน มีช้อนวางข้างๆ ช่วยประเมินขนาด</div></div>
     </label>
-    <label class="f">ข้อความเสริม (ไม่บังคับ)</label>
-    <input id="note" maxlength="200" placeholder="เช่น ร้านข้างทาง น้ำมันเยอะ ไม่ใส่ไข่">
+    <label class="f" id="noteLbl">ชื่อเมนูหรือรายละเอียด (ไม่บังคับ แต่ช่วยให้แม่นขึ้นมาก)</label>
+    <input id="note" maxlength="200" placeholder="เช่น ชาไทยเย็น หวานน้อย แก้ว 22 oz · ร้านข้างทาง น้ำมันเยอะ">
     <button class="btn gold block" id="go" style="margin-top:16px" disabled>${icon('sparkle')} ให้ฟรานเชสก้าดู</button>
     <p class="note">ส่งเฉพาะรูปอาหารและข้อความนี้ไปที่ Gemini ไม่มีข้อมูลส่วนตัว</p>
     <div id="out"></div>`,
   });
-  let img = null;
+  let img = null, mode = 'food';
+  const HINTS = {
+    food: ['ถ่ายให้เห็นทั้งจาน มีช้อนวางข้างๆ ช่วยประเมินขนาด', 'ชื่อเมนูหรือรายละเอียด (ไม่บังคับ แต่ช่วยให้แม่นขึ้นมาก)', 'เช่น ชาไทยเย็น หวานน้อย แก้ว 22 oz · ร้านข้างทาง น้ำมันเยอะ'],
+    label: ['ถ่ายตาราง "ข้อมูลโภชนาการ" ข้างกล่องหรือขวดให้ชัด ไม่เบลอ ไม่สะท้อนแสง', 'ชื่อสินค้า (ไม่บังคับ)', 'เช่น นมเปรี้ยวรสส้ม ขวดเล็ก'],
+  };
+  $$('#pmode [data-pm]').forEach((b) => (b.onclick = () => {
+    mode = b.dataset.pm;
+    $$('#pmode [data-pm]').forEach((x) => x.classList.toggle('on', x === b));
+    if (!img) $('#pickHint').textContent = HINTS[mode][0];
+    $('#noteLbl').textContent = HINTS[mode][1];
+    $('#note').placeholder = HINTS[mode][2];
+    $('#out').innerHTML = '';
+  }));
   $('#file').onchange = async (e) => {
     const f = e.target.files[0]; if (!f) return;
     try {
@@ -1183,9 +1204,15 @@ function renderPhoto() {
         <div class="small muted" style="margin-top:8px">แตะเพื่อเปลี่ยนรูป</div>`;
     } catch (err) { fail(err); }
   };
-  $('#go').onclick = async (e) => {
-    const go = e.currentTarget; go.disabled = true;
-    const LINES = ['ฟรานเชสก้ากำลังดมจานอยู่...', 'ฟุดฟิด... กลิ่นนี้คุ้นๆ', 'กำลังนับว่ามีกี่ทัพพี...', 'ดูว่าน้ำมันเยอะไหม...', 'ใกล้เสร็จแล้ว รออีกนิดนะ'];
+  $('#go').onclick = () => run($('#note').value.trim());
+  // ส่งรูปให้ AI ดู (ใช้ซ้ำได้ตอนผู้ใช้บอกว่า "ไม่ใช่เมนูนี้")
+  const run = async (note) => {
+    const go = $('#go'); go.disabled = true;
+    const runMode = mode;
+    const again = () => { mode = runMode; run(note); };
+    const LINES = runMode === 'label'
+      ? ['ฟรานเชสก้ากำลังใส่แว่นอ่านฉลาก...', 'ไล่อ่านทีละบรรทัด...', 'พลังงานเท่าไรนะ...', 'ดูหน่วยบริโภค...', 'ใกล้เสร็จแล้ว รออีกนิดนะ']
+      : ['ฟรานเชสก้ากำลังดมจานอยู่...', 'ฟุดฟิด... กลิ่นนี้คุ้นๆ', 'กำลังนับว่ามีกี่ทัพพี...', 'ดูว่าน้ำมันเยอะไหม...', 'ใกล้เสร็จแล้ว รออีกนิดนะ'];
     $('#out').innerHTML = `<div class="card center">${francesca('sniff', { size: 140 })}
       <div class="bubble" id="sniffMsg">${LINES[0]}</div>
       <div class="small muted" style="margin-top:8px"><span id="sniffSec">0</span> วินาที · บางครั้งใช้ถึง 1 นาที</div>
@@ -1207,36 +1234,90 @@ function renderPhoto() {
     });
     try {
       const r = await Promise.race([
-        sb.functions.invoke('analyze-food', { body: { image_base64: img.base64, mime_type: 'image/jpeg', note: $('#note').value.trim() } }),
+        sb.functions.invoke('analyze-food', { body: { image_base64: img.base64, mime_type: 'image/jpeg', note, mode: runMode } }),
         stop,
       ]);
       if (r.cancelled) return aiFallback('ยกเลิกแล้ว');
-      if (r.timeout) return aiFallback('ฟรานเชสก้าดมนานเกินไป AI ตอบช้าผิดปกติ ลองใหม่อีกครั้ง หรือ');
+      if (r.timeout) return aiFallback('ฟรานเชสก้าดมนานเกินไป AI ตอบช้าผิดปกติ ลองใหม่อีกครั้ง หรือ', again);
       const { data, error } = r;
       if (error) {
         let msg = 'AI ใช้ไม่ได้ตอนนี้';
         try {
           const b = await error.context.json();
           msg = { daily_cap: 'ใช้ AI ครบเพดานวันนี้แล้ว', not_configured: 'ยังไม่ได้ตั้ง Gemini API key',
-            ai_timeout: 'AI ตอบช้าเกินไป ลองใหม่อีกครั้ง หรือ', unauthorized: 'ต้องเปิดแอปใหม่อีกครั้ง' }[b?.error]
+            ai_timeout: 'AI ตอบช้าเกินไป ลองใหม่อีกครั้ง หรือ', unauthorized: 'ต้องเปิดแอปใหม่อีกครั้ง',
+            ai_busy: 'AI ฟรีของ Google มีคนใช้เยอะชั่วคราว รอสักครู่แล้วกดลองใหม่ หรือ' }[b?.error]
             ?? (b?.status === 429 ? 'โควตา AI ฟรีของ Google เต็มชั่วคราว รอสักครู่แล้วลองใหม่ หรือ' : msg);
         } catch {}
-        return aiFallback(msg);
+        return aiFallback(msg, again);
       }
-      await showAiResult(data);
-    } catch (err) { console.error(err); aiFallback('AI ใช้ไม่ได้ตอนนี้'); }
+      if (runMode === 'label') return showLabelResult(data);
+      await showAiResult(data, {
+        retry: (name) => run(`ผู้ใช้บอกว่าในรูปคือ: ${name}${note ? ` · ${note}` : ''}`.slice(0, 240)),
+      });
+    } catch (err) { console.error(err); aiFallback('AI ใช้ไม่ได้ตอนนี้', again); }
     finally { clearInterval(tick); cancel?.(); go.disabled = false; }
   };
 }
 
-function aiFallback(msg) {
+function aiFallback(msg, again) {
   $('#out').innerHTML = `<div class="warn">${esc(msg)} · บันทึกด้วยการค้นหาแทนได้เลย</div>
+    ${again ? `<button class="btn gold block" id="aiAgain" style="margin-bottom:10px">${icon('repeat')} ลองใหม่</button>` : ''}
     <a class="btn block" href="#add">${icon('search')} ค้นหาอาหาร</a>`;
+  if (again) $('#aiAgain').onclick = again;
 }
 
-async function showAiResult(ai) {
+// ผลอ่านฉลากโภชนาการ → แปลงเป็นค่าต่อ 100 g แล้วเปิดฟอร์มเพิ่มอาหารให้ตรวจก่อนบันทึก
+function showLabelResult(L) {
+  if (!L?.readable) return aiFallback('ฟรานเชสก้าอ่านฉลากไม่ออก ลองถ่ายให้ชัดขึ้น ให้เห็นตาราง "ข้อมูลโภชนาการ" เต็มๆ หรือ');
+  const per = (v) => (v == null ? '' : round1(v / L.serving_size * 100));
+  const u = L.serving_unit === 'ml' ? 'มล.' : 'g';
+  $('#out').innerHTML = `<section class="card">
+    <h2 style="font-size:1.3rem">${esc(L.product_name || 'สินค้าจากฉลาก')}</h2>
+    <div class="small muted">ต่อ 1 หน่วยบริโภค (${fmt(L.serving_size)} ${u})${L.servings_per_container ? ` · ทั้งห่อมี ${fmt(L.servings_per_container, 1)} หน่วย` : ''}</div>
+    <div class="kc" style="margin-top:8px">${fmt(L.kcal)} <span class="small muted" style="font-weight:300">kcal</span></div>
+    <div class="small muted">${[['โปรตีน', L.protein_g, 'g'], ['คาร์บ', L.carb_g, 'g'], ['ไขมัน', L.fat_g, 'g'], ['น้ำตาล', L.sugar_g, 'g'], ['โซเดียม', L.sodium_mg, 'mg']]
+      .filter(([, v]) => v != null).map(([k, v, un]) => `${k} ${fmt(v, 1)} ${un}`).join(' · ')}</div>
+    ${L.serving_unit === 'ml' ? '<p class="xs muted">เครื่องดื่มคิด 1 มล. ≈ 1 กรัม</p>' : ''}
+    <div class="warn" style="margin-top:10px">ตรวจตัวเลขกับฉลากจริงอีกครั้งก่อนบันทึกนะ</div>
+    <button class="btn gold block" id="labelSave">${icon('plus')} เพิ่มเป็นเมนูของฉัน แล้วบันทึก</button></section>`;
+  $('#labelSave').onclick = () => {
+    pendingNewFood = {
+      name_th: L.product_name || '', source: 'label', source_ref: `ฉลาก (อ่านด้วย AI)${L.sugar_g != null ? ` · น้ำตาล ${fmt(L.sugar_g, 1)} g/หน่วย` : ''}`,
+      kcal_100g: per(L.kcal), protein_100g: per(L.protein_g), carb_100g: per(L.carb_g), fat_100g: per(L.fat_g),
+      sodium_mg_100g: per(L.sodium_mg), default_serving_g: L.serving_size,
+    };
+    go('#newfood');
+  };
+}
+let pendingNewFood = null;
+
+// ช่องให้บอกชื่อที่ถูก แล้วให้ AI ดูรูปเดิมใหม่
+const retryBox = (retry) => (retry ? `<div class="retry" style="margin-top:10px">
+    <button type="button" class="btn plain" data-retry-open style="padding:6px 0;min-height:0">ไม่ใช่เมนูนี้? บอกชื่อที่ถูก</button>
+    <div data-retry-form hidden><div class="row" style="gap:8px;margin-top:6px">
+      <input data-retry-name maxlength="80" placeholder="เช่น โกโก้เย็น หวานน้อย แก้วใหญ่" style="flex:1">
+      <button type="button" class="btn gold" data-retry-go>ให้ดูใหม่</button></div></div></div>` : '');
+
+function bindRetry(scope, retry) {
+  if (!retry) return;
+  $$('[data-retry-open]', scope).forEach((b) => (b.onclick = () => {
+    const f = b.nextElementSibling; f.hidden = false; b.hidden = true; $('[data-retry-name]', f).focus();
+  }));
+  $$('[data-retry-go]', scope).forEach((b) => (b.onclick = () => {
+    const name = $('[data-retry-name]', b.closest('[data-retry-form]')).value.trim();
+    if (!name) return toast('พิมพ์ชื่อเมนูที่ถูกก่อนนะ');
+    retry(name);
+  }));
+}
+
+async function showAiResult(ai, { retry } = {}) {
   const items = ai?.items ?? [];
-  if (!items.length) return aiFallback('ฟรานเชสก้าไม่เห็นอาหารในรูป');
+  if (!items.length) {
+    aiFallback('ฟรานเชสก้าไม่เห็นอาหารในรูป');
+    if (retry) { $('#out').insertAdjacentHTML('afterbegin', retryBox(retry)); bindRetry($('#out'), retry); }
+    return;
+  }
   const matches = await Promise.all(items.map(async (it) => {
     let rows = await q(sb.rpc('search_foods', { q: it.name_th, max_results: 3 }));
     if (!rows.length && it.name_en) rows = await q(sb.rpc('search_foods', { q: it.name_en, max_results: 3 }));
@@ -1252,6 +1333,7 @@ async function showAiResult(ai) {
       <div class="small muted">AI ประเมิน ${fmt(it.est_kcal_min)}–${fmt(it.est_kcal_max)} kcal · ~${fmt(it.est_grams)} g</div>
       ${(it.components ?? []).length ? `<div class="small muted">${it.components.map((c) => `${esc(c.name_th)} ${fmt(c.amount, 1)} ${esc(c.unit)}`).join(' · ')}</div>` : ''}
       ${it.confidence < 0.6 ? '<div class="warn">ฟรานเชสก้าไม่ค่อยแน่ใจ ช่วยเช็กเมนูกับปริมาณหน่อย</div>' : ''}
+      ${retryBox(retry)}
       <label class="f">เลือกข้อมูลที่ตรงที่สุด</label>
       <div class="group" style="box-shadow:none;background:var(--bg-2)">
         ${matches[i].map((f, j) => `<button type="button" class="cell" data-m="${j}" style="background:transparent">
@@ -1265,7 +1347,19 @@ async function showAiResult(ai) {
     <button class="btn gold block" id="saveAll">${icon('check')} บันทึกทั้งหมด</button>`;
 
   const out = $('#out');
+  bindRetry(out, retry);
   const state = items.map((_, i) => ({ choice: matches[i].length ? 0 : 'ai', ed: null }));
+  // ค่ากลางที่ AI ประเมิน (ทั้งที่) / ค่าที่ผู้ใช้แก้เอง
+  const aiMid = (it) => ((it.est_kcal_min ?? 0) + (it.est_kcal_max ?? 0)) / 2;
+  const kcalOf = (i) => state[i].kcal ?? aiMid(items[i]);
+  const nameOf = (i) => (state[i].name ?? items[i].name_th).trim() || items[i].name_th;
+  // ช่วง kcal ตามส่วนที่ทาน: ถ้าแก้เอง ใช้ค่าที่แก้เป็นค่าเดียว
+  const rangeOf = (i, r) => {
+    const it = items[i];
+    if (state[i].kcal != null) { const v = state[i].kcal * r; return { lo: v, hi: v, mid: v }; }
+    const lo = (it.est_kcal_min ?? 0) * r, hi = (it.est_kcal_max ?? it.est_kcal_min ?? 0) * r;
+    return { lo, hi, mid: (lo + hi) / 2 };
+  };
   const units = await Promise.all(matches.map((ms) => (ms[0] ? loadUnits(ms[0].id) : [])));
   const when = bindWhen(out);
 
@@ -1279,13 +1373,17 @@ async function showAiResult(ai) {
       state[i].ratio ??= 1;
       state[i].remember ??= !matches[i].length && it.est_grams > 0;
       const draw = () => {
-        const r = state[i].ratio, mid = ((it.est_kcal_min ?? 0) + (it.est_kcal_max ?? 0)) / 2 * r;
+        const r = state[i].ratio, rg = rangeOf(i, r);
         const mac = [['โปรตีน', it.est_protein_g], ['คาร์บ', it.est_carb_g], ['ไขมัน', it.est_fat_g]]
           .filter(([, v]) => v != null).map(([k, v]) => `${k} ${fmt(v * r)} g`).join(' · ');
-        $('.ai-kc', box).innerHTML = `<div class="kc">${fmt(mid)} <span class="small muted" style="font-weight:300">kcal</span></div>
-          <div class="small muted">ช่วง ${fmt(it.est_kcal_min * r)}–${fmt(it.est_kcal_max * r)}${mac ? ` · ${mac}` : ''}</div>`;
+        $('.ai-kc', box).innerHTML = `<div class="kc">${fmt(rg.mid)} <span class="small muted" style="font-weight:300">kcal</span></div>
+          <div class="small muted">${state[i].kcal != null ? 'แก้เอง' : `ช่วง ${fmt(rg.lo)}–${fmt(rg.hi)}`}${mac ? ` · ${mac}` : ''}</div>`;
       };
       box.innerHTML = `<div class="result"><div class="ai-kc"></div>
+        <div class="grid2" style="margin-top:4px">
+          <div><label class="f">ชื่อที่จะบันทึก</label><input data-name maxlength="80" value="${esc(nameOf(i))}"></div>
+          <div><label class="f">kcal ทั้งที่ (แก้ได้)</label><input data-kcal type="number" inputmode="decimal" min="0" step="any" value="${Math.round(kcalOf(i))}"></div>
+        </div>
         <label class="f">ทานไปเท่าไร</label>
         <div class="seg" data-k="ratio">${RATIOS.map(([v, th]) => `<button type="button" data-r="${v}" class="${v === state[i].ratio ? 'on' : ''}">${th}</button>`).join('')}</div>
         ${it.est_grams > 0 ? `<div class="spread" style="margin-top:12px"><span class="small">จำเมนูนี้ไว้ ครั้งหน้าค้นหาเจอเลย<span class="xs muted" style="display:block">เก็บเป็นค่าประมาณ AI แก้ภายหลังได้</span></span>
@@ -1294,6 +1392,11 @@ async function showAiResult(ai) {
         state[i].ratio = Number(b.dataset.r); $$('[data-r]', box).forEach((x) => x.classList.toggle('on', x === b)); draw();
       }));
       $('[data-remember]', box)?.addEventListener('change', (e) => (state[i].remember = e.target.checked));
+      $('[data-name]', box).oninput = (e) => (state[i].name = e.target.value);
+      $('[data-kcal]', box).oninput = (e) => {
+        const v = e.target.value === '' ? null : Number(e.target.value);
+        state[i].kcal = v != null && v >= 0 && Math.round(v) !== Math.round(aiMid(it)) ? v : null; draw();
+      };
       draw();
       return;
     }
@@ -1335,9 +1438,10 @@ async function showAiResult(ai) {
         const st = state[i];
         if (st.choice !== 'ai' || !st.remember || !(it.est_grams > 0)) continue;
         const per = (v) => (v == null ? null : round1(v / it.est_grams * 100));
-        const mid = ((it.est_kcal_min ?? 0) + (it.est_kcal_max ?? 0)) / 2;
+        const mid = kcalOf(i), edited = state[i].kcal != null || nameOf(i) !== it.name_th;
         const [food] = await q(sb.from('foods').insert({
-          name_th: it.name_th, name_en: it.name_en || null, source: 'ai_estimate', source_ref: 'Gemini จากรูป',
+          name_th: nameOf(i), name_en: it.name_en || null, source: 'ai_estimate',
+          source_ref: edited ? 'Gemini จากรูป · แก้โดยผู้ใช้' : 'Gemini จากรูป',
           kcal_100g: round1(mid / it.est_grams * 100), protein_100g: per(it.est_protein_g), carb_100g: per(it.est_carb_g),
           fat_100g: per(it.est_fat_g), sodium_mg_100g: per(it.est_sodium_mg), includes_cooking_oil: true,
           default_serving_g: Math.round(it.est_grams),
@@ -1350,10 +1454,10 @@ async function showAiResult(ai) {
       if (st.choice === 'skip') return;
       const common = { meal: w.meal, eaten_at: w.eaten_at, ai_confidence: it.confidence ?? null, ai_raw: it };
       if (st.choice === 'ai') {
-        const r = st.ratio ?? 1, lo = (it.est_kcal_min ?? 0) * r, hi = (it.est_kcal_max ?? it.est_kcal_min ?? 0) * r;
+        const r = st.ratio ?? 1, { lo, hi, mid } = rangeOf(i, r);
         const m = (v) => (v == null ? null : round1(v * r));
-        rows.push({ ...common, food_id: remembered[i] ?? null, label: it.name_th, grams: it.est_grams ? round1(it.est_grams * r) : null,
-          eaten_ratio: r, kcal: Math.round((lo + hi) / 2), kcal_min: Math.round(lo), kcal_max: Math.round(hi),
+        rows.push({ ...common, food_id: remembered[i] ?? null, label: nameOf(i), grams: it.est_grams ? round1(it.est_grams * r) : null,
+          eaten_ratio: r, kcal: Math.round(mid), kcal_min: Math.round(lo), kcal_max: Math.round(hi),
           protein_g: m(it.est_protein_g), carb_g: m(it.est_carb_g), fat_g: m(it.est_fat_g), sodium_mg: m(it.est_sodium_mg),
           source: 'ai_estimate' });
       } else {
@@ -1659,6 +1763,6 @@ async function renderSettings() {
 }
 
 // สำหรับทดสอบหน้าจอในเครื่องเท่านั้น
-if (location.hostname === 'localhost') window.__fr = { S, route, showAiResult, waterWidget, fastWidget, weekBars,renderProfile, renderHome, openLogSheet, openEditLog, page };
+if (location.hostname === 'localhost') window.__fr = { S, route, showAiResult, showLabelResult, aiFallback, waterWidget, fastWidget, weekBars,renderProfile, renderHome, openLogSheet, openEditLog, page };
 
 boot();
