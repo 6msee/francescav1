@@ -187,7 +187,7 @@ async function route() {
       case 'home': return await renderHome();
       case 'add': return await renderAdd(params);
       case 'newfood': return renderNewFood(params);
-      case 'photo': return renderPhoto();
+      case 'photo': return renderPhoto(params);
       case 'weight': return await renderWeight();
       case 'insights': return await renderInsights(params);
       case 'profile': return renderProfile(false);
@@ -1079,7 +1079,11 @@ async function renderAdd(params) {
       if (!term) return show([], 'พิมพ์ชื่ออาหารเพื่อค้นหา');
       let rows = await q(sb.rpc('search_foods', { q: term }));
       if (tab === 'fav') rows = rows.filter((r) => r.is_favorite);
-      show(rows, 'ไม่พบเมนูนี้ ลองคำอื่น หรือเพิ่มอาหารใหม่');
+      show(rows, `ไม่พบ "${esc(term)}" ในรายการ<br>
+        <a class="btn gold" style="margin-top:12px" href="#photo?q=${encodeURIComponent(term)}">${icon('sparkle')} ให้ฟรานเชสก้าประเมิน "${esc(term)}"</a>
+        <div class="small" style="margin-top:8px">ประเมินจากชื่อด้วย AI แล้วกด "จำเมนูนี้" ครั้งหน้าค้นหาเจอเลย</div>`);
+      if (rows.length) $('#results').insertAdjacentHTML('beforeend',
+        `<a class="cell" href="#photo?q=${encodeURIComponent(term)}">${icon('sparkle', 'chev')}<span class="lbl small">ไม่ใช่? ให้ฟรานเชสก้าประเมิน "${esc(term)}" ด้วย AI</span></a>`);
     } catch (e) { fail(e); }
   };
   $('#qbox').oninput = () => { clearTimeout(timer); timer = setTimeout(search, 250); };
@@ -1163,7 +1167,7 @@ async function resizeImage(file, maxSide = 1024, quality = 0.8) {
   return { dataUrl: url, base64: url.split(',')[1] };
 }
 
-function renderPhoto() {
+function renderPhoto(params = new URLSearchParams()) {
   page({
     tab: 'photo', title: 'ถ่ายรูปอาหาร', small: 'ถ่ายรูป',
     sub: 'ฟรานเชสก้าจะดูว่าเป็นเมนูอะไร แล้วใช้ตัวเลขจากฐานข้อมูลเป็นหลัก',
@@ -1180,6 +1184,7 @@ function renderPhoto() {
     <label class="f" id="noteLbl">ชื่อเมนูหรือรายละเอียด (ไม่บังคับ แต่ช่วยให้แม่นขึ้นมาก)</label>
     <input id="note" maxlength="200" placeholder="เช่น ชาไทยเย็น หวานน้อย แก้ว 22 oz · ร้านข้างทาง น้ำมันเยอะ">
     <button class="btn gold block" id="go" style="margin-top:16px" disabled>${icon('sparkle')} ให้ฟรานเชสก้าดู</button>
+    <p class="xs muted center" id="textHint" style="margin:8px 0 0">ไม่มีรูปก็ได้ พิมพ์ชื่อเมนูแล้วกดปุ่มเลย ฟรานเชสก้าจะประเมินจากชื่อ</p>
     <p class="note">ส่งเฉพาะรูปอาหารและข้อความนี้ไปที่ Gemini ไม่มีข้อมูลส่วนตัว</p>
     <div id="out"></div>`,
   });
@@ -1194,8 +1199,13 @@ function renderPhoto() {
     if (!img) $('#pickHint').textContent = HINTS[mode][0];
     $('#noteLbl').textContent = HINTS[mode][1];
     $('#note').placeholder = HINTS[mode][2];
+    $('#textHint').hidden = mode === 'label';
     $('#out').innerHTML = '';
+    canGo();
   }));
+  // อาหาร: มีรูป หรือพิมพ์ชื่อก็ได้ · ฉลาก: ต้องมีรูป
+  const canGo = () => { $('#go').disabled = !(img || (mode === 'food' && $('#note').value.trim())); };
+  $('#note').oninput = canGo;
   $('#file').onchange = async (e) => {
     const f = e.target.files[0]; if (!f) return;
     try {
@@ -1208,14 +1218,19 @@ function renderPhoto() {
   // ส่งรูปให้ AI ดู (ใช้ซ้ำได้ตอนผู้ใช้บอกว่า "ไม่ใช่เมนูนี้")
   const run = async (note) => {
     const go = $('#go'); go.disabled = true;
-    const runMode = mode;
-    const again = () => { mode = runMode; run(note); };
+    const pickedMode = mode;
+    const runMode = mode === 'food' && !img ? 'text' : mode;
+    if (runMode === 'label' && !img) { go.disabled = false; return toast('ถ่ายรูปฉลากก่อนนะ'); }
+    if (runMode === 'text' && !note) { go.disabled = false; return toast('พิมพ์ชื่อเมนูก่อนนะ'); }
+    const again = () => { mode = pickedMode; run(note); };
     const LINES = runMode === 'label'
       ? ['ฟรานเชสก้ากำลังใส่แว่นอ่านฉลาก...', 'ไล่อ่านทีละบรรทัด...', 'พลังงานเท่าไรนะ...', 'ดูหน่วยบริโภค...', 'ใกล้เสร็จแล้ว รออีกนิดนะ']
+      : runMode === 'text'
+      ? [`ฟรานเชสก้ากำลังนึกถึง "${esc(note.slice(0, 30))}"...`, 'นึกออกแล้ว ปกติจานละเท่าไรนะ...', 'กำลังนับส่วนประกอบ...', 'ใกล้เสร็จแล้ว รออีกนิดนะ']
       : ['ฟรานเชสก้ากำลังดมจานอยู่...', 'ฟุดฟิด... กลิ่นนี้คุ้นๆ', 'กำลังนับว่ามีกี่ทัพพี...', 'ดูว่าน้ำมันเยอะไหม...', 'ใกล้เสร็จแล้ว รออีกนิดนะ'];
     $('#out').innerHTML = `<div class="card center">${francesca('sniff', { size: 140 })}
       <div class="bubble" id="sniffMsg">${LINES[0]}</div>
-      <div class="small muted" style="margin-top:8px"><span id="sniffSec">0</span> วินาที · บางครั้งใช้ถึง 1 นาที</div>
+      <div class="small muted" style="margin-top:8px"><span id="sniffSec">0</span> วินาที · ถ้า AI ตัวหลักช้า จะสลับไปตัวสำรองให้เอง</div>
       <button class="btn plain" id="cancelAi" style="margin-top:6px">ยกเลิก</button></div>`;
     $('#out').scrollIntoView({ behavior: 'smooth' });
     const t0 = Date.now();
@@ -1225,16 +1240,18 @@ function renderPhoto() {
       sec.textContent = s;
       if (s && s % 5 === 0) $('#sniffMsg').textContent = LINES[Math.min(LINES.length - 1, s / 5)];
     }, 1000);
-    // หมดเวลา 100 วินาที (เซิร์ฟเวอร์ตัดที่ 90) หรือกดยกเลิก → ไม่ค้าง
+    // หมดเวลา 115 วินาที (เซิร์ฟเวอร์ลองหลายรุ่นรวมไม่เกิน ~100) หรือกดยกเลิก → ไม่ค้าง
     let cancel;
     const stop = new Promise((resolve) => {
-      const t = setTimeout(() => resolve({ timeout: true }), 100000);
+      const t = setTimeout(() => resolve({ timeout: true }), 115000);
       cancel = () => { clearTimeout(t); resolve({ cancelled: true }); };
       $('#cancelAi').onclick = cancel;
     });
     try {
       const r = await Promise.race([
-        sb.functions.invoke('analyze-food', { body: { image_base64: img.base64, mime_type: 'image/jpeg', note, mode: runMode } }),
+        sb.functions.invoke('analyze-food', { body: runMode === 'text'
+          ? { note, mode: 'text' }
+          : { image_base64: img.base64, mime_type: 'image/jpeg', note, mode: runMode } }),
         stop,
       ]);
       if (r.cancelled) return aiFallback('ยกเลิกแล้ว');
@@ -1253,11 +1270,17 @@ function renderPhoto() {
       }
       if (runMode === 'label') return showLabelResult(data);
       await showAiResult(data, {
-        retry: (name) => run(`ผู้ใช้บอกว่าในรูปคือ: ${name}${note ? ` · ${note}` : ''}`.slice(0, 240)),
+        retry: (name) => run(runMode === 'text' ? name : `ผู้ใช้บอกว่าในรูปคือ: ${name}${note ? ` · ${note}` : ''}`.slice(0, 240)),
       });
     } catch (err) { console.error(err); aiFallback('AI ใช้ไม่ได้ตอนนี้', again); }
-    finally { clearInterval(tick); cancel?.(); go.disabled = false; }
+    finally { clearInterval(tick); cancel?.(); canGo(); }
   };
+  // มาจากหน้าค้นหา (#photo?q=ข้าวต้ม) → ประเมินจากชื่อทันที
+  const q0 = (params.get('q') ?? '').trim();
+  if (q0) {
+    history.replaceState(null, '', '#photo'); // กดย้อนกลับ/รีเฟรชแล้วไม่ถาม AI ซ้ำ
+    $('#note').value = q0.slice(0, 200); canGo(); run(q0.slice(0, 200));
+  }
 }
 
 function aiFallback(msg, again) {

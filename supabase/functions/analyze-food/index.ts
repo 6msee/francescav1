@@ -2,7 +2,7 @@
 // รับรูปอาหาร (base64) → ถาม Gemini → คืน JSON ตามสเปกข้อ 4.3
 // ส่งไป Gemini เฉพาะรูปและข้อความเกี่ยวกับอาหาร ไม่มีข้อมูลส่วนตัว
 //
-// Secrets ที่ต้องตั้ง:  supabase secrets set GEMINI_API_KEY=...  (ไม่บังคับ: GEMINI_MODEL, ALLOWED_ORIGIN)
+// Secrets ที่ต้องตั้ง:  supabase secrets set GEMINI_API_KEY=...  (ไม่บังคับ: GEMINI_MODEL, GEMINI_FALLBACK_MODEL, ALLOWED_ORIGIN)
 import { createClient } from 'jsr:@supabase/supabase-js@2';
 
 const GEMINI_API_KEY = Deno.env.get('GEMINI_API_KEY') ?? '';
@@ -107,6 +107,37 @@ const LABEL_SCHEMA = {
   required: ['readable', 'product_name', 'serving_size', 'serving_unit', 'kcal'],
 };
 
+// รุ่นสำรอง: ตั้งเองได้ใน GEMINI_FALLBACK_MODEL (คั่นด้วย ,) ถ้าไม่ตั้ง จะถามรายชื่อรุ่นจาก Google แล้วเลือกรุ่น flash ที่ใช้กับรูปได้
+// (จำไว้ 6 ชั่วโมง ไม่ต้องถามทุกครั้ง)
+let modelCache: { at: number; list: string[] } | null = null;
+const notFree = new Set<string>(); // รุ่นที่ Google ตอบว่าโควตาฟรี = 0 → ข้ามไปเลย
+async function fallbackModels(): Promise<string[]> {
+  if (FALLBACK_MODEL) return FALLBACK_MODEL.split(',').map((s) => s.trim()).filter(Boolean);
+  if (modelCache && Date.now() - modelCache.at < 6 * 3600_000) return modelCache.list;
+  try {
+    const c = new AbortController();
+    const t = setTimeout(() => c.abort(), 5_000);
+    const r = await fetch('https://generativelanguage.googleapis.com/v1beta/models?pageSize=200',
+      { headers: { 'x-goog-api-key': GEMINI_API_KEY }, signal: c.signal });
+    clearTimeout(t);
+    const d = await r.json();
+    const skip = /image|tts|audio|live|embed|preview-tts|thinking-exp|learnlm|gemma|aqa|veo|imagen|robotics|computer/i;
+    const ok = (d.models ?? [])
+      .filter((m: { name: string; supportedGenerationMethods?: string[] }) =>
+        m.supportedGenerationMethods?.includes('generateContent') && /flash/i.test(m.name) && !skip.test(m.name))
+      .map((m: { name: string }) => m.name.replace(/^models\//, ''));
+    // ชอบชื่อ "-latest" ก่อน (Google ชี้ไปรุ่นที่ใช้ฟรีได้เสมอ) แล้วรุ่นเสถียร แล้วรุ่น preview/exp
+    const score = (n: string) => (/-latest$/.test(n) ? (/lite/.test(n) ? 1 : 0) : /preview|exp|\d{2}-\d{2}/.test(n) ? 3 : 2);
+    const list = ok.sort((a: string, b: string) => score(a) - score(b) || b.localeCompare(a, 'en', { numeric: true })).slice(0, 6);
+    modelCache = { at: Date.now(), list };
+    console.log('fallback models', list.join(','));
+    return list;
+  } catch (e) {
+    console.warn('list models', String(e));
+    return [];
+  }
+}
+
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: cors });
   if (req.method !== 'POST') return json({ error: 'method' }, 405);
@@ -122,9 +153,12 @@ Deno.serve(async (req) => {
   try { body = await req.json(); } catch { return json({ error: 'bad_json' }, 400); }
   const img = body.image_base64 ?? '';
   const mime = ['image/jpeg', 'image/png', 'image/webp'].includes(body.mime_type ?? '') ? body.mime_type! : 'image/jpeg';
-  if (!img || img.length > MAX_BASE64 || !/^[A-Za-z0-9+/=]+$/.test(img)) return json({ error: 'bad_image' }, 400);
-  const note = (body.note ?? '').toString().slice(0, 240).replace(/[\r\n]+/g, ' ');
+  const note = (body.note ?? '').toString().slice(0, 240).replace(/[\r\n]+/g, ' ').trim();
   const isLabel = body.mode === 'label';
+  const isText = body.mode === 'text'; // ประเมินจากชื่ออย่างเดียว ไม่มีรูป
+  if (isText ? !note : (!img || img.length > MAX_BASE64 || !/^[A-Za-z0-9+/=]+$/.test(img))) {
+    return json({ error: isText ? 'bad_text' : 'bad_image' }, 400);
+  }
 
   // เพดานรายวัน
   const { data: st } = await admin.from('settings').select('ai_daily_cap').eq('user_id', user.id).maybeSingle();
@@ -134,23 +168,21 @@ Deno.serve(async (req) => {
   if ((calls as number) > cap) return json({ error: 'daily_cap', cap }, 429);
 
   // งานนี้ไม่ต้องคิดลึก: สั่งให้โมเดลคิดน้อยที่สุดเพื่อให้ตอบเร็ว ถ้าโมเดลไม่รองรับการตั้งค่านี้ จะลองใหม่แบบไม่ตั้ง
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), GEMINI_TIMEOUT_MS);
   const t0 = Date.now();
-  const call = (thinking: Record<string, unknown> | null, model?: string) => fetch(
-    `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model || GEMINI_MODEL)}:generateContent`,
+  const userText = isText
+    ? `ไม่มีรูป ให้ประเมินจากชื่อเมนูนี้ 1 ที่ขนาดปกติแบบร้านไทย: ${note}`
+    : `ข้อความเสริมจากผู้ใช้: ${note || '-'}`;
+  const call = (signal: AbortSignal, model: string, thinking: Record<string, unknown> | null) => fetch(
+    `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
     {
       method: 'POST',
-      signal: ctrl.signal,
+      signal,
       headers: { 'Content-Type': 'application/json', 'x-goog-api-key': GEMINI_API_KEY },
       body: JSON.stringify({
         systemInstruction: { parts: [{ text: isLabel ? LABEL_PROMPT : PROMPT }] },
         contents: [{
           role: 'user',
-          parts: [
-            { inline_data: { mime_type: mime, data: img } },
-            { text: `ข้อความเสริมจากผู้ใช้: ${note || '-'}` },
-          ],
+          parts: [...(isText ? [] : [{ inline_data: { mime_type: mime, data: img } }]), { text: userText }],
         }],
         generationConfig: {
           responseMimeType: 'application/json', responseSchema: isLabel ? LABEL_SCHEMA : SCHEMA, temperature: isLabel ? 0 : 0.2,
@@ -159,33 +191,51 @@ Deno.serve(async (req) => {
       }),
     },
   );
-  let res: Response;
-  try {
-    res = await call({ thinkingLevel: 'low' });
-    if (res.status === 400) {
-      const err = await res.text();
-      console.warn('thinkingLevel rejected', err.slice(0, 200));
-      res = await call(/thinking/i.test(err) ? { thinkingBudget: 0 } : null);
-      if (res.status === 400) res = await call(null);
-    }
-    // Google คนใช้เยอะชั่วคราว (503/500) → รอแล้วลองใหม่ 2 ครั้ง ถ้าตั้ง GEMINI_FALLBACK_MODEL ไว้ จะใช้รุ่นสำรองในครั้งสุดท้าย
-    for (const wait of [1500, 3500]) {
-      if (![500, 503].includes(res.status) || Date.now() - t0 > 60_000) break;
-      console.warn('gemini busy', res.status, 'retry in', wait);
-      await res.body?.cancel();
-      await new Promise((r) => setTimeout(r, wait));
-      res = await call({ thinkingLevel: 'low' }, wait === 3500 ? FALLBACK_MODEL : undefined);
-      if (res.status === 400) res = await call(null, wait === 3500 ? FALLBACK_MODEL : undefined);
-    }
-  } catch (e) {
-    clearTimeout(timer);
-    const timedOut = (e as Error).name === 'AbortError';
-    console.error('gemini fetch', GEMINI_MODEL, timedOut ? 'timeout' : String(e), `${Date.now() - t0}ms`);
-    return json({ error: timedOut ? 'ai_timeout' : 'ai_unavailable' }, timedOut ? 504 : 503);
-  }
-  clearTimeout(timer);
-  console.log('gemini', GEMINI_MODEL, res.status, `${Date.now() - t0}ms`);
+  // ลองหนึ่งรุ่นภายในเวลาที่กำหนด (ตั้งค่าการคิดไม่ผ่าน → ลดลงจนผ่าน)
+  const attempt = async (model: string, ms: number): Promise<Response | 'timeout'> => {
+    const c = new AbortController();
+    const t = setTimeout(() => c.abort(), ms);
+    try {
+      let r = await call(c.signal, model, { thinkingLevel: 'low' });
+      if (r.status === 400) {
+        const err = await r.text();
+        r = await call(c.signal, model, /thinking/i.test(err) ? { thinkingBudget: 0 } : null);
+        if (r.status === 400) { await r.body?.cancel(); r = await call(c.signal, model, null); }
+      }
+      return r;
+    } catch (e) {
+      if ((e as Error).name === 'AbortError') return 'timeout';
+      throw e;
+    } finally { clearTimeout(t); }
+  };
 
+  // รุ่นหลักค้างหรือคนใช้เยอะ → สลับไปรุ่นฟรีอื่นของ Gemini อัตโนมัติ (รวมไม่เกินราว 100 วินาที)
+  const models = [GEMINI_MODEL];
+  const addFallbacks = async () => {
+    if (models.length > 1) return;
+    for (const m of await fallbackModels()) if (!models.includes(m) && !notFree.has(m) && models.length < 5) models.push(m);
+  };
+  let res: Response | null = null, used = GEMINI_MODEL, lastFail = '';
+  for (let i = 0; i < models.length; i++) {
+    const model = models[i];
+    const ms = Math.min(i === 0 ? 40_000 : 35_000, GEMINI_TIMEOUT_MS + 10_000 - (Date.now() - t0));
+    if (ms < 8_000) break;
+    let r: Response | 'timeout';
+    try { r = await attempt(model, ms); } catch (e) { console.error('gemini fetch', model, String(e)); lastFail = 'error'; await addFallbacks(); continue; }
+    if (r === 'timeout') { console.warn('gemini timeout', model, `${ms}ms`); lastFail = 'timeout'; await addFallbacks(); continue; }
+    if ([429, 500, 503].includes(r.status)) {
+      await addFallbacks();
+      if (i < models.length - 1) {
+        const msg = await r.text();
+        if (r.status === 429 && /limit: 0\b/.test(msg)) notFree.add(model);
+        console.warn('gemini busy', model, r.status, msg.slice(0, 120)); lastFail = String(r.status); continue;
+      }
+    }
+    res = r; used = model; break;
+  }
+  console.log('gemini', used, res?.status ?? lastFail, `${Date.now() - t0}ms`, `tried ${models.join(',')}`);
+
+  if (!res) return json({ error: lastFail === 'timeout' ? 'ai_timeout' : 'ai_busy' }, lastFail === 'timeout' ? 504 : 503);
   if (!res.ok) {
     console.error('gemini', res.status, (await res.text()).slice(0, 500));
     return json({ error: [500, 503].includes(res.status) ? 'ai_busy' : 'ai_unavailable', status: res.status }, res.status === 429 ? 429 : 503);
@@ -202,7 +252,7 @@ Deno.serve(async (req) => {
     if (isLabel) {
       const size = nn(parsed.serving_size);
       return json({
-        mode: 'label', model: GEMINI_MODEL,
+        mode: 'label', model: used,
         readable: !!parsed.readable && !!size && nn(parsed.kcal) != null,
         product_name: String(parsed.product_name ?? '').slice(0, 80),
         serving_size: size, serving_unit: parsed.serving_unit === 'ml' ? 'ml' : 'g',
@@ -219,7 +269,7 @@ Deno.serve(async (req) => {
       est_kcal_max: Math.max(Number(it.est_kcal_min) || 0, Number(it.est_kcal_max) || 0),
       est_grams: Math.max(0, Number(it.est_grams) || 0),
     }));
-    parsed.model = GEMINI_MODEL;
+    parsed.model = used;
     return json(parsed);
   } catch (e) {
     console.error('parse', e);
