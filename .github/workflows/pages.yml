@@ -24,8 +24,23 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - uses: actions/configure-pages@v5
+      # ตั้งชื่อไฟล์ไม่ซ้ำกันในแต่ละรอบ กด Re-run แล้วไม่ชนกับของเดิม
       - uses: actions/upload-pages-artifact@v4
         with:
           path: web
-      - id: deployment
+          name: github-pages-${{ github.run_attempt }}
+      # GitHub Pages บางครั้งล้มชั่วคราว → รอแล้วลองอีกครั้งอัตโนมัติ
+      - id: deploy1
         uses: actions/deploy-pages@v4
+        continue-on-error: true
+        with:
+          artifact_name: github-pages-${{ github.run_attempt }}
+      - if: steps.deploy1.outcome == 'failure'
+        run: sleep 30
+      - id: deploy2
+        if: steps.deploy1.outcome == 'failure'
+        uses: actions/deploy-pages@v4
+        with:
+          artifact_name: github-pages-${{ github.run_attempt }}
+      - id: deployment
+        run: echo "page_url=${{ steps.deploy1.outputs.page_url || steps.deploy2.outputs.page_url }}" >> "$GITHUB_OUTPUT"
