@@ -1,4 +1,4 @@
-﻿import { SUPABASE_URL, SUPABASE_ANON_KEY } from './config.js';
+import { SUPABASE_URL, SUPABASE_ANON_KEY } from './config.js';
 import * as C from './calc.js';
 import { francesca, POSE_MSG } from './francesca.js';
 import { icon } from './icons.js';
@@ -1184,21 +1184,48 @@ function renderPhoto() {
     } catch (err) { fail(err); }
   };
   $('#go').onclick = async (e) => {
-    e.currentTarget.disabled = true;
-    $('#out').innerHTML = `<div class="card center">${francesca('sniff', { size: 140 })}<div class="bubble">${POSE_MSG.sniff()}</div></div>`;
+    const go = e.currentTarget; go.disabled = true;
+    const LINES = ['ฟรานเชสก้ากำลังดมจานอยู่...', 'ฟุดฟิด... กลิ่นนี้คุ้นๆ', 'กำลังนับว่ามีกี่ทัพพี...', 'ดูว่าน้ำมันเยอะไหม...', 'ใกล้เสร็จแล้ว รออีกนิดนะ'];
+    $('#out').innerHTML = `<div class="card center">${francesca('sniff', { size: 140 })}
+      <div class="bubble" id="sniffMsg">${LINES[0]}</div>
+      <div class="small muted" style="margin-top:8px"><span id="sniffSec">0</span> วินาที · บางครั้งใช้ถึง 1 นาที</div>
+      <button class="btn plain" id="cancelAi" style="margin-top:6px">ยกเลิก</button></div>`;
     $('#out').scrollIntoView({ behavior: 'smooth' });
+    const t0 = Date.now();
+    const tick = setInterval(() => {
+      const s = Math.floor((Date.now() - t0) / 1000);
+      const sec = $('#sniffSec'); if (!sec) return clearInterval(tick);
+      sec.textContent = s;
+      if (s && s % 5 === 0) $('#sniffMsg').textContent = LINES[Math.min(LINES.length - 1, s / 5)];
+    }, 1000);
+    // หมดเวลา 100 วินาที (เซิร์ฟเวอร์ตัดที่ 90) หรือกดยกเลิก → ไม่ค้าง
+    let cancel;
+    const stop = new Promise((resolve) => {
+      const t = setTimeout(() => resolve({ timeout: true }), 100000);
+      cancel = () => { clearTimeout(t); resolve({ cancelled: true }); };
+      $('#cancelAi').onclick = cancel;
+    });
     try {
-      const { data, error } = await sb.functions.invoke('analyze-food', {
-        body: { image_base64: img.base64, mime_type: 'image/jpeg', note: $('#note').value.trim() },
-      });
+      const r = await Promise.race([
+        sb.functions.invoke('analyze-food', { body: { image_base64: img.base64, mime_type: 'image/jpeg', note: $('#note').value.trim() } }),
+        stop,
+      ]);
+      if (r.cancelled) return aiFallback('ยกเลิกแล้ว');
+      if (r.timeout) return aiFallback('ฟรานเชสก้าดมนานเกินไป AI ตอบช้าผิดปกติ ลองใหม่อีกครั้ง หรือ');
+      const { data, error } = r;
       if (error) {
         let msg = 'AI ใช้ไม่ได้ตอนนี้';
-        try { const b = await error.context.json(); if (b?.error === 'daily_cap') msg = 'ใช้ AI ครบเพดานวันนี้แล้ว'; if (b?.error === 'not_configured') msg = 'ยังไม่ได้ตั้ง Gemini API key'; } catch {}
+        try {
+          const b = await error.context.json();
+          msg = { daily_cap: 'ใช้ AI ครบเพดานวันนี้แล้ว', not_configured: 'ยังไม่ได้ตั้ง Gemini API key',
+            ai_timeout: 'AI ตอบช้าเกินไป ลองใหม่อีกครั้ง หรือ', unauthorized: 'ต้องเปิดแอปใหม่อีกครั้ง' }[b?.error]
+            ?? (b?.status === 429 ? 'โควตา AI ฟรีของ Google เต็มชั่วคราว รอสักครู่แล้วลองใหม่ หรือ' : msg);
+        } catch {}
         return aiFallback(msg);
       }
       await showAiResult(data);
     } catch (err) { console.error(err); aiFallback('AI ใช้ไม่ได้ตอนนี้'); }
-    finally { $('#go').disabled = false; }
+    finally { clearInterval(tick); cancel?.(); go.disabled = false; }
   };
 }
 
@@ -1248,10 +1275,27 @@ async function showAiResult(ai) {
     const ch = state[i].choice;
     if (ch === 'skip') { box.innerHTML = ''; state[i].ed = null; return; }
     if (ch === 'ai') {
-      const mid = ((it.est_kcal_min ?? 0) + (it.est_kcal_max ?? 0)) / 2;
-      box.innerHTML = `<div class="result"><div class="kc">${fmt(mid)} <span class="small muted" style="font-weight:300">kcal</span></div>
-        <div class="small muted">ช่วง ${fmt(it.est_kcal_min)}–${fmt(it.est_kcal_max)} · ควรเพิ่มเมนูนี้ลงฐานข้อมูลเพื่อความแม่น</div></div>`;
-      state[i].ed = null; return;
+      state[i].ed = null;
+      state[i].ratio ??= 1;
+      state[i].remember ??= !matches[i].length && it.est_grams > 0;
+      const draw = () => {
+        const r = state[i].ratio, mid = ((it.est_kcal_min ?? 0) + (it.est_kcal_max ?? 0)) / 2 * r;
+        const mac = [['โปรตีน', it.est_protein_g], ['คาร์บ', it.est_carb_g], ['ไขมัน', it.est_fat_g]]
+          .filter(([, v]) => v != null).map(([k, v]) => `${k} ${fmt(v * r)} g`).join(' · ');
+        $('.ai-kc', box).innerHTML = `<div class="kc">${fmt(mid)} <span class="small muted" style="font-weight:300">kcal</span></div>
+          <div class="small muted">ช่วง ${fmt(it.est_kcal_min * r)}–${fmt(it.est_kcal_max * r)}${mac ? ` · ${mac}` : ''}</div>`;
+      };
+      box.innerHTML = `<div class="result"><div class="ai-kc"></div>
+        <label class="f">ทานไปเท่าไร</label>
+        <div class="seg" data-k="ratio">${RATIOS.map(([v, th]) => `<button type="button" data-r="${v}" class="${v === state[i].ratio ? 'on' : ''}">${th}</button>`).join('')}</div>
+        ${it.est_grams > 0 ? `<div class="spread" style="margin-top:12px"><span class="small">จำเมนูนี้ไว้ ครั้งหน้าค้นหาเจอเลย<span class="xs muted" style="display:block">เก็บเป็นค่าประมาณ AI แก้ภายหลังได้</span></span>
+          <label class="switch"><input type="checkbox" data-remember ${state[i].remember ? 'checked' : ''}><i></i></label></div>` : ''}</div>`;
+      $$('[data-r]', box).forEach((b) => (b.onclick = () => {
+        state[i].ratio = Number(b.dataset.r); $$('[data-r]', box).forEach((x) => x.classList.toggle('on', x === b)); draw();
+      }));
+      $('[data-remember]', box)?.addEventListener('change', (e) => (state[i].remember = e.target.checked));
+      draw();
+      return;
     }
     const food = matches[i][ch];
     const u = ch === 0 ? units[i] : await loadUnits(food.id);
@@ -1283,14 +1327,35 @@ async function showAiResult(ai) {
     if (!w.day) return toast('เลือกวันที่ให้ครบ');
     if (w.future) return toast('เลือกเวลาในอนาคตไม่ได้');
     const rows = [];
+    e.currentTarget.disabled = true;
+    // เมนูใหม่ที่เลือก "จำไว้" → เก็บเป็นเมนูของฉัน (ค่าต่อ 100 g จากที่ AI ประเมิน) ครั้งหน้าค้นหาเจอ
+    const remembered = {};
+    try {
+      for (const [i, it] of items.entries()) {
+        const st = state[i];
+        if (st.choice !== 'ai' || !st.remember || !(it.est_grams > 0)) continue;
+        const per = (v) => (v == null ? null : round1(v / it.est_grams * 100));
+        const mid = ((it.est_kcal_min ?? 0) + (it.est_kcal_max ?? 0)) / 2;
+        const [food] = await q(sb.from('foods').insert({
+          name_th: it.name_th, name_en: it.name_en || null, source: 'ai_estimate', source_ref: 'Gemini จากรูป',
+          kcal_100g: round1(mid / it.est_grams * 100), protein_100g: per(it.est_protein_g), carb_100g: per(it.est_carb_g),
+          fat_100g: per(it.est_fat_g), sodium_mg_100g: per(it.est_sodium_mg), includes_cooking_oil: true,
+          default_serving_g: Math.round(it.est_grams),
+        }).select('id'));
+        remembered[i] = food.id;
+      }
+    } catch (err) { console.warn('remember food', err); }
     items.forEach((it, i) => {
       const st = state[i];
       if (st.choice === 'skip') return;
       const common = { meal: w.meal, eaten_at: w.eaten_at, ai_confidence: it.confidence ?? null, ai_raw: it };
       if (st.choice === 'ai') {
-        const lo = it.est_kcal_min ?? 0, hi = it.est_kcal_max ?? lo;
-        rows.push({ ...common, label: it.name_th, grams: it.est_grams ?? null, kcal: Math.round((lo + hi) / 2),
-          kcal_min: Math.round(lo), kcal_max: Math.round(hi), source: 'ai_estimate' });
+        const r = st.ratio ?? 1, lo = (it.est_kcal_min ?? 0) * r, hi = (it.est_kcal_max ?? it.est_kcal_min ?? 0) * r;
+        const m = (v) => (v == null ? null : round1(v * r));
+        rows.push({ ...common, food_id: remembered[i] ?? null, label: it.name_th, grams: it.est_grams ? round1(it.est_grams * r) : null,
+          eaten_ratio: r, kcal: Math.round((lo + hi) / 2), kcal_min: Math.round(lo), kcal_max: Math.round(hi),
+          protein_g: m(it.est_protein_g), carb_g: m(it.est_carb_g), fat_g: m(it.est_fat_g), sodium_mg: m(it.est_sodium_mg),
+          source: 'ai_estimate' });
       } else {
         const { food, ed } = st.ed, v = ed.value();
         rows.push({ ...common, food_id: food.id, label: food.name_th, grams: round1(v.grams), eaten_ratio: v.ratio, oil_tbsp_added: v.oil,
@@ -1301,12 +1366,12 @@ async function showAiResult(ai) {
           source: food.source });
       }
     });
-    if (!rows.length) return toast('ไม่มีรายการให้บันทึก');
-    e.currentTarget.disabled = true;
+    if (!rows.length) { $('#saveAll').disabled = false; return toast('ไม่มีรายการให้บันทึก'); }
     try {
       await q(sb.from('food_logs').insert(rows));
       const got = await awardOnce(5, `บันทึกมื้อ:${w.meal}:${w.day}`);
-      toast(`บันทึก ${rows.length} รายการ${got ? ' +5 🪙' : ''}`);
+      const nNew = Object.keys(remembered).length;
+      toast(`บันทึก ${rows.length} รายการ${nNew ? ` · จำเมนูใหม่ ${nNew} เมนู` : ''}${got ? ' +5 🪙' : ''}`);
       S.day = w.day; go('#home');
     } catch (err) { fail(err); $('#saveAll').disabled = false; }
   };
@@ -1594,6 +1659,6 @@ async function renderSettings() {
 }
 
 // สำหรับทดสอบหน้าจอในเครื่องเท่านั้น
-if (location.hostname === 'localhost') window.__fr = { S, route, waterWidget, fastWidget, weekBars,renderProfile, renderHome, openLogSheet, openEditLog, page };
+if (location.hostname === 'localhost') window.__fr = { S, route, showAiResult, waterWidget, fastWidget, weekBars,renderProfile, renderHome, openLogSheet, openEditLog, page };
 
 boot();
