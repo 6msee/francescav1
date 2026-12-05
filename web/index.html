@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>ฟรานเชสก้า</title>
+  <meta name="theme-color" content="#F6F2EC" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#0E0C0A" media="(prefers-color-scheme: dark)">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="ฟรานเชสก้า">
+  <link rel="manifest" href="manifest.json">
+  <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+  <link rel="preload" href="fonts/kanit-thai-400-normal.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="fonts/kanit-thai-600-normal.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <main id="app" aria-live="polite"></main>
+  <nav id="tabbar" hidden aria-label="เมนูหลัก"></nav>
+  <div id="toast" role="status" hidden></div>
+  <!-- supabase-js v2.120.0 (MIT) เก็บไว้ในโปรเจกต์ ไม่โหลดจาก CDN -->
+  <script src="vendor/supabase-2.120.0.js"></script>
+  <script type="module" src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,11 @@
+# ห้ามนำคีย์ลับขึ้น GitHub
+.env
+.env.*
+supabase/.temp/
+supabase/.branches/
+
+# ไฟล์เฉพาะเครื่อง
+.claude/
+node_modules/
+.DS_Store
+Thumbs.db
