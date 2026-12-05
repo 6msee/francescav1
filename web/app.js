@@ -536,7 +536,7 @@ async function renderHome() {
     q(sb.from('food_logs').select('*').gte('eaten_at', start.toISOString()).lt('eaten_at', end.toISOString()).order('eaten_at')),
     q(sb.from('coins_ledger').select('delta')),
     q(sb.from('water_logs').select('*').gte('logged_at', start.toISOString()).lt('logged_at', end.toISOString()).order('logged_at')),
-    q(sb.from('fasting_sessions').select('*').order('started_at', { ascending: false }).limit(1)),
+    q(sb.from('fasting_sessions').select('*').order('id', { ascending: false }).limit(1)), // รอบที่สร้างล่าสุด
     q(sb.from('food_logs').select('eaten_at').gte('eaten_at', since.toISOString())),
   ]);
   const streak = C.streak(history.map((h) => C.ymd(new Date(h.eaten_at))));
@@ -798,7 +798,8 @@ function fastWidget(f, today) {
         <svg viewBox="0 0 64 64" class="mini-ring" aria-hidden="true"><circle cx="32" cy="32" r="${r}" class="track"/>
           <circle cx="32" cy="32" r="${r}" class="prog" stroke-dasharray="${c}" stroke-dashoffset="${c * (1 - s.p)}"/></svg>
         <div><div class="w-v"><b id="fastEl">${hm(s.el)}</b><span> ชม.</span></div>
-          <div class="xs muted">${f.plan} · ${s.p >= 1 ? 'ครบแล้ว!' : `ถึง ${C.hhmm(s.endAt)} น.`}</div></div></div>
+          <div class="xs muted">${f.plan} · เริ่ม ${C.hhmm(new Date(f.started_at))} น.</div>
+          <div class="xs muted">${s.p >= 1 ? 'ครบแล้ว! ทานได้เลย' : `ทานได้ ${C.hhmm(s.endAt)} น.${C.ymd(s.endAt) !== C.ymd() ? ' พรุ่งนี้' : ''}`}</div></div></div>
       <div class="w-act"><button data-fast-end>${s.p >= 1 ? 'ทานได้แล้ว' : 'หยุด'}</button></div>`
     : `<div class="w-v"><b>–</b></div><div class="xs muted">${f?.ended_at ? `ครั้งล่าสุด ${C.thaiDate(C.ymd(new Date(f.ended_at)), { short: true })}` : 'ยังไม่เริ่ม'}</div>
       ${today ? '<div class="w-act"><button data-fast-start>เริ่มอด</button></div>' : ''}`}
@@ -828,7 +829,12 @@ function bindFast(f) {
     const go = async () => {
       let at = C.atBangkok(C.ymd(), readTime(root, 'fs'));
       if (at.getTime() > Date.now() + 60000) at = new Date(at.getTime() - 86400000);
-      try { await q(sb.from('fasting_sessions').insert({ plan, started_at: at.toISOString() })); sheet.close(); haptic(); toast(`เริ่ม IF ${plan} แล้ว`); renderHome(); }
+      try {
+        // ปิดรอบเก่าที่ค้างอยู่ก่อน ให้มีรอบที่กำลังนับได้ทีละรอบเดียว
+        await q(sb.from('fasting_sessions').update({ ended_at: new Date().toISOString() }).is('ended_at', null));
+        await q(sb.from('fasting_sessions').insert({ plan, started_at: at.toISOString() }));
+        sheet.close(); haptic(); toast(`เริ่ม IF ${plan} แล้ว · นับตั้งแต่ ${C.hhmm(at)} น.`); renderHome();
+      }
       catch (e) { fail(e); }
     };
     $('#go', root).onclick = go; $('[data-ok]', root).onclick = go;
