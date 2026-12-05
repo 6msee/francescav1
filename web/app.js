@@ -9,6 +9,10 @@ const $tabbar = document.getElementById('tabbar');
 const configured = !SUPABASE_URL.includes('YOUR-') && !SUPABASE_ANON_KEY.includes('YOUR-');
 // ต้องอ่านก่อนที่ supabase-js จะล้าง URL หลังกดลิงก์รีเซ็ตรหัสผ่าน
 const isRecovery = /type=recovery/.test(location.hash + location.search);
+// ลิงก์ในอีเมลที่ใช้ไม่ได้ จะกลับมาพร้อม #error_code=... ต้องอ่านไว้ก่อนเปลี่ยนหน้า
+const authLinkError = new URLSearchParams(location.hash.slice(1) || location.search.slice(1)).get('error_code');
+if (authLinkError) history.replaceState(null, '', location.pathname);
+const LAST_EMAIL = 'fr-last-email';
 const sb = configured ? window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY) : null;
 
 const S = { session: null, profile: null, settings: null, target: null, latestKg: null, day: C.ymd() };
@@ -246,7 +250,6 @@ function renderLogin() {
           <div class="cell"><input id="pw" type="password" autocomplete="current-password" minlength="8" placeholder="รหัสผ่าน" required style="background:none;padding:4px 0;text-align:left;max-width:none"></div>
         </div>
         <button class="btn gold block" style="margin-top:16px" data-act="login">เข้าสู่ระบบ</button>
-        <button class="btn tint block" style="margin-top:10px" data-act="signup">สมัครครั้งแรก</button>
         <div class="row" style="justify-content:center;margin-top:6px">
           <button class="btn plain" type="button" id="forgot">ลืมรหัสผ่าน</button>
           <span class="faint">·</span>
@@ -257,31 +260,37 @@ function renderLogin() {
     </div>`;
   const msg = (t) => { const m = $('#login-msg'); m.textContent = t; m.hidden = !t; };
   const redirect = location.origin + location.pathname;
+  const $email = $('#email');
+  $email.value = localStorage.getItem(LAST_EMAIL) ?? '';
+  if (authLinkError) msg(/expired|otp/i.test(authLinkError)
+    ? 'ลิงก์นี้หมดอายุหรือถูกใช้ไปแล้ว ลิงก์ในอีเมลใช้ได้ครั้งเดียว ให้กดลิงก์จากอีเมลฉบับล่าสุดเท่านั้น'
+    : `ลิงก์ในอีเมลใช้ไม่ได้ (${authLinkError}) ลองขอลิงก์ใหม่`);
+  const remember = (email) => localStorage.setItem(LAST_EMAIL, email);
   $('#f-login').onsubmit = async (e) => {
     e.preventDefault();
-    const email = $('#email').value.trim(), password = $('#pw').value;
-    const btn = e.submitter; btn.disabled = true; msg('');
+    const email = $email.value.trim().toLowerCase(), password = $('#pw').value;
+    const btn = e.submitter ?? $('[data-act=login]'); btn.disabled = true; msg('');
     try {
-      if (btn.dataset.act === 'signup') {
-        const { session } = await q(sb.auth.signUp({ email, password, options: { emailRedirectTo: redirect } }));
-        if (!session) msg('ส่งอีเมลยืนยันแล้ว กดลิงก์ในอีเมลหนึ่งครั้ง แล้วกลับมากด "เข้าสู่ระบบ"');
-      } else {
-        await q(sb.auth.signInWithPassword({ email, password }));
-      }
+      await q(sb.auth.signInWithPassword({ email, password }));
+      remember(email);
     } catch (err) {
-      msg(/Invalid login/i.test(err.message) ? 'อีเมลหรือรหัสผ่านไม่ถูกต้อง (เช็กว่าแป้นพิมพ์เป็นภาษาอังกฤษ)'
+      msg(/Invalid login/i.test(err.message) ? 'อีเมลหรือรหัสผ่านไม่ถูกต้อง ตรวจตัวสะกดอีเมลอีกครั้ง และให้แป้นพิมพ์เป็นภาษาอังกฤษ'
         : /not confirmed/i.test(err.message) ? 'ยังไม่ได้ยืนยันอีเมล กดลิงก์ในอีเมลก่อน'
         : 'เกิดข้อผิดพลาด: ' + err.message);
     } finally { btn.disabled = false; }
   };
   const mailAction = async (fn, okMsg) => {
-    const email = $('#email').value.trim();
+    const email = $email.value.trim().toLowerCase();
     if (!email) return msg('ใส่อีเมลก่อน');
-    try { await q(fn(email)); msg(okMsg); }
-    catch (err) { msg(/rate limit/i.test(err.message) ? 'ส่งอีเมลบ่อยเกินไป รอประมาณ 1 ชั่วโมงแล้วลองใหม่' : 'เกิดข้อผิดพลาด: ' + err.message); }
+    try { await q(fn(email)); remember(email); msg(okMsg); }
+    catch (err) {
+      msg(/rate limit/i.test(err.message) ? 'ระบบส่งอีเมลได้ไม่เกินประมาณ 2 ฉบับต่อชั่วโมง ตอนนี้ครบแล้ว รอประมาณ 1 ชั่วโมงแล้วลองใหม่'
+        : /signups not allowed/i.test(err.message) ? 'ไม่พบบัญชีของอีเมลนี้ ตรวจตัวสะกดอีเมลอีกครั้ง'
+        : 'เกิดข้อผิดพลาด: ' + err.message);
+    }
   };
   $('#forgot').onclick = () => mailAction((email) => sb.auth.resetPasswordForEmail(email, { redirectTo: redirect }),
-    'ส่งอีเมลรีเซ็ตรหัสผ่านแล้ว เปิดลิงก์ในเบราว์เซอร์เครื่องนี้ แล้วตั้งรหัสใหม่');
+    'ถ้าอีเมลนี้มีบัญชี จะได้อีเมลรีเซ็ตรหัสผ่านภายใน 1–2 นาที (เช็กในสแปมด้วย) กดลิงก์จากฉบับล่าสุดเพียงครั้งเดียว แล้วตั้งรหัสใหม่');
   $('#magic').onclick = () => mailAction((email) => sb.auth.signInWithOtp({ email, options: { emailRedirectTo: redirect, shouldCreateUser: false } }),
     'ส่งลิงก์แล้ว เปิดลิงก์ในเบราว์เซอร์เครื่องนี้');
 }
