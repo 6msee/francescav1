@@ -137,7 +137,9 @@ const setTimeDisabled = (root, name, dis) => $$(`[data-time="${name}"] select`, 
 async function boot() {
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
   if (!configured) return renderSetup();
-  const { data: { session } } = await sb.auth.getSession();
+  let { data: { session } } = await sb.auth.getSession();
+  // ไม่มีหน้าล็อกอิน: สร้างบัญชีนิรนามให้เครื่องนี้อัตโนมัติ ข้อมูลยังถูกล็อกด้วย RLS ให้เห็นเฉพาะเครื่องนี้
+  if (!session && !isRecovery && !localStorage.getItem(MANUAL_LOGIN)) session = await anonSignIn();
   S.session = session;
   sb.auth.onAuthStateChange((e, s) => {
     const changed = !!s !== !!S.session;
@@ -149,6 +151,14 @@ async function boot() {
   window.addEventListener('hashchange', route);
   if (isRecovery && session) return renderNewPassword();
   route();
+}
+
+const MANUAL_LOGIN = 'fr-manual-login';
+const isAnon = () => !!S.session?.user?.is_anonymous;
+async function anonSignIn() {
+  const { data, error } = await sb.auth.signInAnonymously();
+  if (error) { console.warn('anonymous sign-in', error.message); return null; } // ยังไม่ได้เปิดใน Supabase → ใช้หน้าล็อกอินแทน
+  return data.session;
 }
 
 async function loadProfile() {
@@ -255,6 +265,7 @@ function renderLogin() {
           <span class="faint">·</span>
           <button class="btn plain" type="button" id="magic">ขอลิงก์ทางอีเมล</button>
         </div>
+        <button class="btn tint block" type="button" id="anon" style="margin-top:14px">ใช้งานโดยไม่ต้องล็อกอิน</button>
       </form>
       <p id="login-msg" class="warn" hidden></p>
     </div>`;
@@ -288,6 +299,11 @@ function renderLogin() {
         : /signups not allowed/i.test(err.message) ? 'ไม่พบบัญชีของอีเมลนี้ ตรวจตัวสะกดอีเมลอีกครั้ง'
         : 'เกิดข้อผิดพลาด: ' + err.message);
     }
+  };
+  $('#anon').onclick = async (e) => {
+    e.target.disabled = true; msg('');
+    localStorage.removeItem(MANUAL_LOGIN);
+    if (!(await anonSignIn())) { e.target.disabled = false; msg('ยังเปิดใช้แบบไม่ล็อกอินไม่ได้ ต้องเปิด "Allow anonymous sign-ins" ใน Supabase ก่อน'); }
   };
   $('#forgot').onclick = () => mailAction((email) => sb.auth.resetPasswordForEmail(email, { redirectTo: redirect }),
     'ถ้าอีเมลนี้มีบัญชี จะได้อีเมลรีเซ็ตรหัสผ่านภายใน 1–2 นาที (เช็กในสแปมด้วย) กดลิงก์จากฉบับล่าสุดเพียงครั้งเดียว แล้วตั้งรหัสใหม่');
@@ -1540,7 +1556,11 @@ async function renderSettings() {
     <div class="group">${EXPORTS.map(([t, th]) => `
       <button class="cell ico" data-exp="${t}"><span class="tile" style="background:#5E86C4">${icon('download')}</span><span class="lbl">${th}</span>${icon('chevR', 'chev')}</button>`).join('')}</div>
 
-    <div class="group" style="margin-top:26px"><button class="cell danger" id="logout">ออกจากระบบ</button></div>
+    ${isAnon()
+      ? `<div class="section-h">บัญชี</div>
+    <div class="group"><div class="cell ico"><span class="tile" style="background:#7D8A99">${icon('person')}</span>
+      <span class="lbl">ใช้งานแบบไม่ล็อกอิน<span class="sub">ข้อมูลผูกกับแอปบนเครื่องนี้ ถ้าลบแอปหรือล้างข้อมูลเบราว์เซอร์ ข้อมูลจะเข้าไม่ได้อีก ส่งออก CSV เก็บไว้เป็นระยะ</span></span></div></div>`
+      : '<div class="group" style="margin-top:26px"><button class="cell danger" id="logout">ออกจากระบบ</button></div>'}
     <p class="note">ฟรานเชสก้า v0.3 · ช่วยประมาณการ ไม่ใช่คำแนะนำทางการแพทย์<br>ข้อมูลอาหารอ้างอิง Thai FCD สถาบันโภชนาการ ม.มหิดล</p>`,
   });
   const saveSettings = async (patch) => {
@@ -1560,7 +1580,11 @@ async function renderSettings() {
       a.click(); URL.revokeObjectURL(a.href);
     } catch (err) { fail(err); }
   }));
-  $('#logout').onclick = () => { if (confirm('ออกจากระบบ?')) sb.auth.signOut(); };
+  $('#logout')?.addEventListener('click', () => {
+    if (!confirm('ออกจากระบบ?')) return;
+    localStorage.setItem(MANUAL_LOGIN, '1'); // ออกเองแล้ว ไม่สร้างบัญชีนิรนามให้อัตโนมัติ
+    sb.auth.signOut();
+  });
 }
 
 // สำหรับทดสอบหน้าจอในเครื่องเท่านั้น
