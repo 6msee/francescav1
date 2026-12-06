@@ -402,3 +402,12 @@ button.mascot:focus-visible { outline: 2px solid #F1D9A8; outline-offset: 4px; b
 @keyframes pop { from { transform: scale(.94); opacity: .4; } }
 .ring-wrap.hit .prog { animation: glow 2.4s ease-in-out infinite; }
 @keyframes glow { 50% { filter: drop-shadow(0 0 14px rgba(235, 203, 139, .95)); } }
+
+/* แถบสถานะโปรตีนวันนี้ (หน้าแรก) */
+.p-line { display:flex; gap:8px; align-items:flex-start; margin-top:14px; padding:10px 12px; border-radius:14px;
+  background:color-mix(in srgb, var(--p) 10%, transparent); color:var(--ink, inherit); font-size:.92rem; line-height:1.45 }
+.p-line > svg { width:18px; height:18px; color:var(--p); flex:none; margin-top:2px }
+.p-line > span { flex:1; min-width:0 }
+.p-line b { color:var(--p) }
+.p-line small { display:block; opacity:.7; font-size:.8rem }
+.p-line.ok { background:color-mix(in srgb, var(--p) 18%, transparent) }

@@ -560,13 +560,14 @@ async function renderHome() {
     const regular = ['breakfast', 'lunch', 'dinner'].includes(m) && mt[m] !== null;
     if (!items.length && !regular) return '';
     const kcal = items.reduce((s, l) => s + Number(l.kcal), 0);
+    const prot = items.reduce((s, l) => s + Number(l.protein_g ?? 0), 0);
     return `
-      <div class="meal-h"><h3>${MEALS[m]}</h3><span>${items.length ? `${fmt(kcal)} kcal` : ''}</span></div>
+      <div class="meal-h"><h3>${MEALS[m]}</h3><span>${items.length ? `${fmt(kcal)} kcal · <span style="color:var(--p)">โปรตีน ${fmt(prot)} g</span>` : ''}</span></div>
       <div class="group">
         ${items.map((l) => `
           <button class="cell log" data-log="${l.id}">
             <span class="lbl">${esc(l.label)}
-              <span class="sub">${badge(l.source)} ${C.hhmm(new Date(l.eaten_at))} น.${l.grams ? ` · ${fmt(l.grams)} g` : ''}${Number(l.eaten_ratio) < 1 ? ` · ทาน ${fmt(l.eaten_ratio * 100)}%` : ''}</span></span>
+              <span class="sub">${badge(l.source)} ${C.hhmm(new Date(l.eaten_at))} น.${l.grams ? ` · ${fmt(l.grams)} g` : ''}${Number(l.eaten_ratio) < 1 ? ` · ทาน ${fmt(l.eaten_ratio * 100)}%` : ''}${l.protein_g != null ? ` · <span style="color:var(--p)">โปรตีน ${fmt(l.protein_g, 1)} g</span>` : ''}</span></span>
             <span class="kcal">${fmt(l.kcal)}<small>${fmt(l.kcal_min)}–${fmt(l.kcal_max)}</small></span>
             ${icon('chevR', 'chev')}
           </button>`).join('')}
@@ -575,6 +576,15 @@ async function renderHome() {
       </div>`;
   }).join('');
 
+  // โปรตีนวันนี้: ช่วยรักษากล้ามเนื้อตอนลดน้ำหนัก → บอกชัดๆ ว่าขาดอีกเท่าไร
+  const pEaten = sum('protein_g'), pTarget = Number(T.protein_g) || 0, pLeft = pTarget - pEaten;
+  const noP = logs.filter((l) => l.protein_g == null).length;
+  const pKg = S.latestKg ? pEaten / S.latestKg : null;
+  const proteinLine = pTarget ? `<div class="p-line ${pLeft <= 0 ? 'ok' : ''}">
+      ${icon('target', 'chev')}<span>${!logs.length ? `เป้าโปรตีนวันนี้ <b>${fmt(pTarget)}</b> g`
+        : pLeft > 0 ? `โปรตีนยังขาดอีก <b>${fmt(pLeft)}</b> g` : `โปรตีนครบเป้าแล้ว <b>${fmt(pEaten)}</b> g 💪`}
+      ${pKg != null && logs.length ? `<small>${fmt(pKg, 1)} g ต่อน้ำหนักตัว 1 กก.</small>` : ''}
+      ${noP ? `<small>${noP} รายการไม่มีข้อมูลโปรตีน ยังไม่ถูกนับ</small>` : ''}</span></div>` : '';
   const goalLine = S.profile.goal_weight_kg && S.latestKg
     ? `<div class="spread small" style="margin-top:14px"><span class="muted">${icon('target', 'chev')} เป้าน้ำหนัก ${fmt(S.profile.goal_weight_kg, 1)} กก.</span>
        <span>${S.latestKg > S.profile.goal_weight_kg ? `อีก <b>${fmt(S.latestKg - S.profile.goal_weight_kg, 1)}</b> กก.` : 'ถึงเป้าแล้ว 🎉'}</span></div>` : '';
@@ -612,7 +622,8 @@ async function renderHome() {
           <div class="macro"><div class="top"><span>${th}</span><span class="num"><b>${fmt(sum(k))}</b> <span class="muted">/ ${fmt(T[k])} g</span></span></div>
             <div class="bar"><i style="width:${Math.min(100, T[k] ? sum(k) / T[k] * 100 : 0)}%;background:var(${col})"></i></div></div>`).join('')}
       </div>
-      <div class="spread small" style="margin-top:14px"><span class="muted">โซเดียม</span><span class="num">${fmt(sum('sodium_mg'))} mg</span></div>
+      ${proteinLine}
+      <div class="spread small" style="margin-top:10px"><span class="muted">โซเดียม</span><span class="num">${fmt(sum('sodium_mg'))} mg</span></div>
       ${goalLine}
     </section>
 
