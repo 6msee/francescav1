@@ -23,11 +23,12 @@ const MEAL_DEFAULT = { breakfast: '08:00', lunch: '12:00', dinner: '18:00', snac
 const AMOUNTS = [0.5, 1, 1.5, 2];
 const RATIOS = [[1, 'ทานหมด'], [0.75, '¾'], [0.5, '½'], [0.25, '¼']];
 const RATES = [[0, 'คงน้ำหนัก'], [0.25, '0.25 kg · ช้า สบาย'], [0.5, '0.5 kg · แนะนำ'], [0.75, '0.75 kg'], [1, '1 kg · เร็ว']];
+// แบ่งพลังงานที่เหลือจากโปรตีนให้คาร์บ:ไขมัน (เก็บเป็น macro_carb_pct / macro_fat_pct ใช้เป็นอัตราส่วน)
 const MACRO_PRESETS = {
-  high_protein: { th: 'โปรตีนสูง · แนะนำตอนลดน้ำหนัก', p: 35, c: 35, f: 30 },
-  balanced:     { th: 'สมดุล', p: 25, c: 45, f: 30 },
-  low_carb:     { th: 'คาร์บต่ำ', p: 35, c: 25, f: 40 },
-  custom:       { th: 'กำหนดเอง' },
+  balanced:  { th: 'สมดุล · คาร์บกับไขมันพอๆ กัน', c: 35, f: 30 },
+  low_carb:  { th: 'คาร์บต่ำ ไขมันมากขึ้น', c: 25, f: 40 },
+  more_carb: { th: 'คาร์บมากขึ้น ไขมันน้อย', c: 45, f: 20 },
+  custom:    { th: 'กำหนดเอง' },
 };
 
 // ---------- ตัวช่วย ----------
@@ -339,8 +340,9 @@ function renderProfile(first) {
   const p = S.profile ?? {};
   const mt = p.meal_times ?? {};
   const pct = (x) => Math.round(Number(x ?? 0) * 100);
-  const curPreset = Object.entries(MACRO_PRESETS).find(([, v]) => v.p === pct(p.macro_protein_pct ?? 0.35)
-    && v.c === pct(p.macro_carb_pct ?? 0.35) && v.f === pct(p.macro_fat_pct ?? 0.30))?.[0] ?? 'custom';
+  const curPreset = Object.entries(MACRO_PRESETS).find(([, v]) =>
+    v.c === pct(p.macro_carb_pct ?? 0.35) && v.f === pct(p.macro_fat_pct ?? 0.30))?.[0] ?? 'custom';
+  const curGpk = Number(p.protein_g_per_kg ?? 1.6);
   const thisYear = Number(C.ymd().slice(0, 4));
   page({
     tab: first ? null : 'settings',
@@ -382,17 +384,23 @@ function renderProfile(first) {
         <input type="number" inputmode="numeric" name="kcal_floor" min="1000" value="${esc(p.kcal_floor ?? 1200)}">
       </div>
 
-      <div class="section-h">สัดส่วนอาหาร</div>
+      <div class="section-h">โปรตีนและสัดส่วนอาหาร</div>
       <div class="card" style="margin-top:0">
+        <label class="f" style="margin-top:0">โปรตีนต่อวัน คิดจากน้ำหนักตัว</label>
+        <select name="protein_g_per_kg">
+          ${C.PROTEIN_LEVELS.map(([v, th]) => `<option value="${v}" ${v === curGpk ? 'selected' : ''}>${th}</option>`).join('')}
+          ${C.PROTEIN_LEVELS.some(([v]) => v === curGpk) ? '' : `<option value="${curGpk}" selected>${fmt(curGpk, 1)} g/kg</option>`}
+        </select>
+        <p class="xs muted" style="margin:6px 0 0">ตอนลดน้ำหนัก โปรตีนพอช่วยรักษากล้ามเนื้อและอิ่มนาน เป้าจะปรับเองเมื่อน้ำหนักเปลี่ยน</p>
+        <label class="f">พลังงานที่เหลือ แบ่งให้คาร์บและไขมัน</label>
         <select name="macro_preset">
           ${Object.entries(MACRO_PRESETS).map(([k, v]) => `<option value="${k}" ${k === curPreset ? 'selected' : ''}>${v.th}</option>`).join('')}
         </select>
         <div id="macro-custom" ${curPreset === 'custom' ? '' : 'hidden'}>
-          <label class="f">โปรตีน / คาร์บ / ไขมัน (%) รวมกันต้องได้ 100</label>
+          <label class="f">คาร์บ : ไขมัน (เป็นอัตราส่วน)</label>
           <div class="row">
-            <input type="number" name="pp" value="${pct(p.macro_protein_pct ?? 0.35)}" aria-label="โปรตีน %">
-            <input type="number" name="cp" value="${pct(p.macro_carb_pct ?? 0.35)}" aria-label="คาร์บ %">
-            <input type="number" name="fp" value="${pct(p.macro_fat_pct ?? 0.30)}" aria-label="ไขมัน %">
+            <input type="number" name="cp" min="0" value="${pct(p.macro_carb_pct ?? 0.35)}" aria-label="สัดส่วนคาร์บ">
+            <input type="number" name="fp" min="0" value="${pct(p.macro_fat_pct ?? 0.30)}" aria-label="สัดส่วนไขมัน">
           </div>
         </div>
       </div>
@@ -423,8 +431,8 @@ function renderProfile(first) {
   }));
   form.macro_preset.onchange = () => {
     const v = MACRO_PRESETS[form.macro_preset.value];
-    $('#macro-custom').hidden = !!v.p;
-    if (v.p) { form.pp.value = v.p; form.cp.value = v.c; form.fp.value = v.f; }
+    $('#macro-custom').hidden = v.c != null;
+    if (v.c != null) { form.cp.value = v.c; form.fp.value = v.f; }
   };
   const read = () => {
     const fd = Object.fromEntries(new FormData(form));
@@ -434,7 +442,8 @@ function renderProfile(first) {
         height_cm: Number(fd.height_cm), activity_level: fd.activity_level,
         goal_rate_kg_per_week: Number(fd.goal_rate_kg_per_week), kcal_floor: Number(fd.kcal_floor || 1200),
         goal_weight_kg: fd.goal_weight_kg ? Number(fd.goal_weight_kg) : null,
-        macro_protein_pct: Number(fd.pp) / 100, macro_carb_pct: Number(fd.cp) / 100, macro_fat_pct: Number(fd.fp) / 100,
+        protein_g_per_kg: Number(fd.protein_g_per_kg) || 1.6,
+        macro_carb_pct: Number(fd.cp) / 100, macro_fat_pct: Number(fd.fp) / 100,
         meal_times: Object.fromEntries(['breakfast', 'lunch', 'dinner'].map((m) => [m, fd[`eat_${m}`] ? readTime(form, m) : null])),
       },
       kg: Number(fd.kg),
@@ -443,7 +452,7 @@ function renderProfile(first) {
   const update = () => {
     for (const m of ['breakfast', 'lunch', 'dinner']) setTimeDisabled(form, m, !form[`eat_${m}`].checked);
     const { prof, kg } = read();
-    const sum = Math.round((prof.macro_protein_pct + prof.macro_carb_pct + prof.macro_fat_pct) * 100);
+    const ratioOk = prof.macro_carb_pct + prof.macro_fat_pct > 0;
     if (!prof.sex || !prof.birth_date || !prof.height_cm || !kg) {
       $('#preview').innerHTML = '<div class="muted center small">กรอกเพศ วันเกิด ส่วนสูง และน้ำหนัก เพื่อดูเป้า</div>'; return;
     }
@@ -476,7 +485,9 @@ function renderProfile(first) {
       ${t.floored ? `<div class="warn">ถ้าจะลด ${prof.goal_rate_kg_per_week} กก./สัปดาห์ ต้องกินวันละ ${fmt(t.tdee - t.deficit)} kcal ซึ่งต่ำกว่าขั้นต่ำ
         ${fmt(prof.kcal_floor)} kcal จึงใช้ ${fmt(prof.kcal_floor)} แทน · อยากเร็วขึ้นให้เพิ่มการเคลื่อนไหว ไม่แนะนำให้ลดขั้นต่ำเอง</div>` : ''}
       ${goalBmi && goalBmi < 18.5 ? `<div class="warn">น้ำหนักเป้าหมายมี BMI ${fmt(goalBmi, 1)} ต่ำกว่าเกณฑ์ปกติ (18.5) ควรปรึกษาแพทย์</div>` : ''}
-      ${sum !== 100 ? `<div class="warn">สัดส่วนรวมกันได้ ${sum}% ต้องเป็น 100%</div>` : ''}`;
+      ${t.protein_g + 0.5 < prof.protein_g_per_kg * C.proteinRefKg(kg, prof.height_cm)
+        ? '<div class="small muted" style="margin-top:6px">โปรตีนถูกจำกัดไว้ที่ 40% ของพลังงาน เพราะเป้าแคลอรีต่ำ</div>' : ''}
+      ${!ratioOk ? '<div class="warn">ใส่สัดส่วนคาร์บหรือไขมันอย่างน้อยหนึ่งช่อง</div>' : ''}`;
   };
   form.oninput = update; form.onchange = update; update();
 
@@ -485,7 +496,7 @@ function renderProfile(first) {
     const { prof, kg } = read();
     if (!prof.sex) return toast('เลือกเพศก่อน');
     if (!prof.birth_date) return toast('เลือกวันเกิดให้ครบ');
-    if (Math.abs(prof.macro_protein_pct + prof.macro_carb_pct + prof.macro_fat_pct - 1) > 0.01) return toast('สัดส่วนอาหารต้องรวมกันได้ 100%');
+    if (!(prof.macro_carb_pct + prof.macro_fat_pct > 0)) return toast('ใส่สัดส่วนคาร์บหรือไขมันก่อน');
     const btn = e.submitter; btn.disabled = true;
     try {
       await q(sb.from('profile').upsert({ user_id: S.session.user.id, ...prof }));

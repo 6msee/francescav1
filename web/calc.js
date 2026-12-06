@@ -37,17 +37,41 @@ export function formulaTargets(profile, kg, today = new Date()) {
   const kcal_target = Math.max(raw, floor);
   return {
     bmr: b, tdee, deficit, kcal_target, floored: raw < floor,
-    ...macros(kcal_target, profile),
+    ...macros(kcal_target, profile, kg),
   };
 }
 
-export function macros(kcal, p) {
-  return {
-    protein_g: kcal * Number(p.macro_protein_pct) / 4,
-    carb_g:    kcal * Number(p.macro_carb_pct) / 4,
-    fat_g:     kcal * Number(p.macro_fat_pct) / 9,
-  };
+// น้ำหนักที่ใช้คิดโปรตีน: ปกติใช้น้ำหนักจริง ถ้า BMI ≥ 30 ใช้น้ำหนักที่ BMI 27.5 (กันเป้าสูงเกินจริงจากไขมัน)
+export function proteinRefKg(kg, heightCm) {
+  const h = Number(heightCm) / 100;
+  if (!h || !kg) return Number(kg) || 0;
+  const bmi = kg / (h * h);
+  return bmi >= 30 ? 27.5 * h * h : Number(kg);
 }
+
+// โปรตีน = กรัมต่อกก. × น้ำหนัก (ไม่เกิน 40% ของพลังงาน) → พลังงานที่เหลือแบ่งให้คาร์บ:ไขมัน ตามสัดส่วนที่เลือก
+// ถ้าไม่มีกรัมต่อกก. (ข้อมูลเก่า) ใช้แบบเปอร์เซ็นต์เดิม
+export function macros(kcal, p, kg) {
+  const gpk = Number(p.protein_g_per_kg);
+  if (!gpk || !kg) {
+    return {
+      protein_g: kcal * Number(p.macro_protein_pct) / 4,
+      carb_g:    kcal * Number(p.macro_carb_pct) / 4,
+      fat_g:     kcal * Number(p.macro_fat_pct) / 9,
+    };
+  }
+  const protein_g = Math.min(gpk * proteinRefKg(kg, p.height_cm), kcal * 0.40 / 4);
+  const rest = Math.max(0, kcal - protein_g * 4);
+  const c = Number(p.macro_carb_pct ?? 0.35), f = Number(p.macro_fat_pct ?? 0.30);
+  const cShare = c + f > 0 ? c / (c + f) : 0.55;
+  return { protein_g, carb_g: rest * cShare / 4, fat_g: rest * (1 - cShare) / 9 };
+}
+
+export const PROTEIN_LEVELS = [
+  [1.2, '1.2 g/kg · ทั่วไป'],
+  [1.6, '1.6 g/kg · แนะนำตอนลดน้ำหนัก'],
+  [2.0, '2.0 g/kg · ออกกำลัง/เวทหนัก'],
+];
 
 // 4.5 ค่าน้ำมันเพิ่ม (หน่วย: ช้อนโต๊ะ)
 export const OIL_KCAL_PER_TBSP = 120;
